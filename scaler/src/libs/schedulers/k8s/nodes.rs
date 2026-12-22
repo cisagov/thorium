@@ -415,4 +415,19 @@ mod tests {
             "a Running pods memory request must be subtracted from node availability"
         );
     }
+
+    /// The K8s API returns memory requests in canonical form, so a request of "512000" or
+    /// "1.5M" comes back as "512k" or "1500k" and must not fail the whole node
+    #[test]
+    fn canonical_k8s_memory_requests_are_subtracted() {
+        // a node that starts with 8 cores and 16 GiB available
+        let total = Resources::new(8000, 16384, 0, 10);
+        for memory in ["512k", "1500k", "129e6", "100m"] {
+            let mut available = total.clone();
+            // a non-Thorium pod on the node with a canonical K8s memory request
+            let pod = pod_with_requests("sidecar", "Running", "100m", memory);
+            Nodes::subtract_pod_resources(&mut available, &total, "node-a", &pod).unwrap();
+            assert_eq!(available.cpu, total.cpu - 100, "{memory}");
+        }
+    }
 }
