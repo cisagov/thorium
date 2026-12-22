@@ -633,6 +633,50 @@ pub fn storage<T: AsRef<str>>(raw: T) -> Result<u64, ConversionError> {
     Ok(mebibytes)
 }
 
+/// Convert a Kubernetes decimal exponent quantity ("129e6", "1E3") from bytes to mebibytes
+///
+/// Returns `None` if this value is not in the decimal exponent form. A trailing `E` without
+/// exponent digits is the exabyte suffix and is not treated as an exponent.
+///
+/// # Arguments
+///
+/// * `raw` - The raw storage value in bytes
+fn decimal_exponent_to_mebibytes(raw: &str) -> Result<Option<u64>, ConversionError> {
+    // split our value into its mantissa and exponent
+    let Some((mantissa, exponent)) = raw.split_once(['e', 'E']) else {
+        return Ok(None);
+    };
+    // the exponent must be a signed integer or this isn't the exponent form
+    let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    if mantissa.is_empty() || digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(None);
+    }
+    // parse our mantissa and exponent
+    let mantissa = mantissa
+        .parse::<u64>()
+        .map_err(|_| ConversionError::new(format!("Failed to parse storage value: {raw}")))?;
+    let exponent = exponent
+        .parse::<i32>()
+        .map_err(|_| ConversionError::new(format!("Failed to parse storage value: {raw}")))?;
+    // scale our mantissa by our exponent in u128 so we can't overflow
+    let too_large = || ConversionError::new(format!("Storage value is too large: {raw}"));
+    let scale = 10_u128
+        .checked_pow(exponent.unsigned_abs())
+        .ok_or_else(too_large);
+    let bytes = if exponent < 0 {
+        // a scale too large to represent means this value is less than one byte
+        scale.map_or(0, |scale| u128::from(mantissa) / scale)
+    } else {
+        u128::from(mantissa)
+            .checked_mul(scale?)
+            .ok_or_else(too_large)?
+    };
+    // convert our bytes to mebibytes and make sure they still fit in a u64
+    u64::try_from(bytes / 1_048_576)
+        .map(Some)
+        .map_err(|_| too_large())
+}
+
 /// Bounds checks an image storage value and converts it to mebibytes
 ///
 /// This assumes that any int without a unit is bytes.
@@ -649,6 +693,10 @@ pub fn storage_bytes_as_base<T: AsRef<str>>(raw: T) -> Result<u64, ConversionErr
         // if parse was successful then convert to mebibytes
         return Ok(bytes / 1_048_576);
     }
+    // Kubernetes quantities may use the decimal exponent form ("129e6", "1E3")
+    if let Some(mebibytes) = decimal_exponent_to_mebibytes(raw)? {
+        return Ok(mebibytes);
+    }
     // find the first character at the end of our serialized raw
     let index = match raw.chars().rev().position(|char| char.is_ascii_digit()) {
         Some(index) => raw.len() - index,
@@ -664,6 +712,10 @@ pub fn storage_bytes_as_base<T: AsRef<str>>(raw: T) -> Result<u64, ConversionErr
     })?;
     // convert to mebibytes using fixed point math
     let mebibytes = match unit {
+        // Kubernetes uses 'm' for thousandths of a byte
+        "m" => amt / 1_048_576_000,
+        // Kubernetes uses a lowercase 'k' for its decimal kilo suffix
+        "k" => bytes_to_mebibytes(amt, 1_000, raw)?,
         "K" => amt / 1049,
         "M" => bytes_to_mebibytes(amt, 1_000_000, raw)?,
         "G" => amt * 954,
@@ -728,5 +780,36 @@ mod tests {
         assert_eq!(storage("1Pi").unwrap(), 1_073_741_824);
         // storage_bytes_as_base shares the same unit table and must agree
         assert_eq!(storage_bytes_as_base("1Pi").unwrap(), 1_073_741_824);
+    }
+
+    /// The Kubernetes docs list these as equivalent memory quantities, so the scaler must parse
+    /// every one of them from node allocatable and pod requests
+    #[test]
+    fn k8s_documented_memory_forms_parse() {
+        for raw in ["128974848", "129e6", "129M", "128974848000m", "123Mi"] {
+            assert_eq!(storage_bytes_as_base(raw).unwrap(), 123, "{raw}");
+        }
+    }
+
+    /// Kubernetes uses a lowercase 'k' for its decimal kilo suffix
+    #[test]
+    fn k8s_lowercase_kilo_parses() {
+        // 1048576k is 1048576000 bytes or 1000 MiB
+        assert_eq!(storage_bytes_as_base("1048576k").unwrap(), 1000);
+        // 1500k is what Kubernetes returns for a 1.5M request
+        assert_eq!(storage_bytes_as_base("1500k").unwrap(), 1);
+    }
+
+    /// Kubernetes decimal exponents parse but the exabyte suffixes are still suffixes
+    #[test]
+    fn k8s_decimal_exponent_parses() {
+        assert_eq!(storage_bytes_as_base("1E9").unwrap(), 953);
+        assert_eq!(storage_bytes_as_base("2e+9").unwrap(), 1907);
+        assert_eq!(storage_bytes_as_base("1048576000e-3").unwrap(), 1);
+        assert_eq!(storage_bytes_as_base("1e-50").unwrap(), 0);
+        assert!(storage_bytes_as_base("1e40").is_err());
+        // a bare 'E' is the exabyte suffix and 'Ei' is the exbibyte suffix
+        assert_eq!(storage_bytes_as_base("1E").unwrap(), 953_674_316_406);
+        assert_eq!(storage_bytes_as_base("1Ei").unwrap(), 1_099_511_627_776);
     }
 }
