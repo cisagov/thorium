@@ -45,7 +45,7 @@ jobs:
           path: api/docs/book/
       # published to GitHub Pages by deploy-updated-pages
       - name: Upload docs as artifacts (Github pages)
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: api/docs/book/
 
@@ -512,7 +512,7 @@ jobs:
       # the filtered SARIF leaves out findings ignored by .github/lint-ignore.toml
       - name: Upload Thorium Container Image Scan SARIF
         if: steps.sarif.outputs.found == 'true'
-        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/trivy-image/trivy-image-filtered.sarif
           category: trivy-image-build

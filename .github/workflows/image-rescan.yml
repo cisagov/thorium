@@ -251,7 +251,7 @@ jobs:
       # the image built by deploy.yml is uploaded as trivy-image-build
       - name: Upload SARIF
         if: steps.sarif.outputs.found == 'true'
-        uses: github/codeql-action/upload-sarif@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/report/trivy-image-filtered.sarif
           category: trivy-image-published
